@@ -13,13 +13,13 @@ const nowKST = kst().toISOString().slice(0, 16).replace('T', ' ');
 
 async function call(op, bgn, end, page) {
   const u = `${BASE}${op}?serviceKey=${encodeURIComponent(KEY)}&pageNo=${page}&numOfRows=999&inqryDiv=1&inqryBgnDt=${bgn}&inqryEndDt=${end}&type=json`;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 6; i++) {
     try {
-      const r = await fetch(u); const t = await r.text();
+      const r = await fetch(u, { signal: AbortSignal.timeout(30000) }); const t = await r.text();
       const j = JSON.parse(t);
       const b = j.response?.body; if (!b) throw new Error(t.slice(0, 200));
       return { total: +b.totalCount || 0, items: Array.isArray(b.items) ? b.items : (b.items?.item ? [].concat(b.items.item) : []) };
-    } catch (e) { console.log('retry', op, page, e.message.slice(0, 120)); await sleep(2000 * (i + 1)); }
+    } catch (e) { console.log('retry', op, page, e.message.slice(0, 120)); await sleep([5, 10, 20, 30, 45, 0][i] * 1000); }
   }
   throw new Error('call failed ' + op);
 }
@@ -34,6 +34,23 @@ function slim(x, kind) {
     cl: x.pubPrcrmntClsfcNm || x.pubPrcrmntMidClsfcNm || x.prdctClsfcNoNm || x.mainCnsttyNm || '',
     ntc: x.ntceKindNm === '변경공고' ? 1 : 0
   };
+}
+
+
+// 공공데이터포털 API가 GitHub 서버에서 잠깐 안 열릴 때가 있다(fetch failed).
+// 이전 자료가 36시간 안에 갱신됐으면 경고만 남기고 정상 종료해 실패 메일을 막는다.
+function staleGuard(err) {
+  let ageH = Infinity;
+  try {
+    const prev = JSON.parse(fs.readFileSync('data/bids.json', 'utf8'));
+    const t = new Date(String(prev.updatedAtKST).replace(' ', 'T') + ':00+09:00');
+    if (!isNaN(t)) ageH = (Date.now() - t.getTime()) / 3600e3;
+  } catch {}
+  if (ageH < 36) {
+    console.log(`::warning::이번 수집 실패(${err.message}). 기존 자료(${ageH.toFixed(1)}시간 전 갱신)를 유지합니다.`);
+    process.exit(0);
+  }
+  console.error(err); process.exit(1);
 }
 
 (async () => {
@@ -66,4 +83,4 @@ function slim(x, kind) {
   }).sort((a, b) => a.c < b.c ? -1 : 1);
   fs.writeFileSync('data/bids.json', JSON.stringify({ updatedAtKST: nowKST, source: '조달청 나라장터 입찰공고정보서비스(공공데이터포털)', total: items.length, items }));
   console.log(`호출 ${calls}회, 받은 공고 ${got}건, 마감 전 공고 ${items.length}건 저장`);
-})();
+})().catch(staleGuard);
